@@ -183,33 +183,32 @@ def run_vqa_model(
                                 [action, tracking, scene]
 
     Note on task_probs normalization:
-        VQAGuiderCore outputs sigmoid(logits), which does NOT sum to 1.
-        We apply softmax here to produce a proper probability simplex
-        suitable for visualization and interpretation.
+        VQAGuiderCore returns raw logits AND sigmoid-activated gates.
+        We apply softmax to the RAW logits to get a proper probability
+        simplex for visualization — NOT to sigmoid outputs, which would
+        yield [0.33, 0.33, 0.33] when logits are near zero (untrained).
     """
     # Add batch dimension for the model
-    vf = video_feat.unsqueeze(0).to(model.device)    # (1, 512)
-    qf = question_feat.unsqueeze(0).to(model.device)  # (1, 768)
+    vf = video_feat.unsqueeze(0).float().to(model.device)       # (1, 512)
+    qf = question_feat.unsqueeze(0).float().to(model.device)    # (1, 768)
 
-    # Forward pass through VQAGuiderCore
-    fusion_vec, task_probs_raw = model.vqaguider(vf, qf)
-    # fusion_vec  : (1, 512)
-    # task_probs_raw : (1, 3)  — sigmoid-activated
+    # Forward pass: returns (fusion_vec, task_logits_raw, task_probs_sigmoid)
+    fusion_vec, task_logits, _ = model.vqaguider(vf, qf)
 
     # Remove batch dim
-    fusion_vec = fusion_vec.squeeze(0)         # (512,)
-    task_probs_raw = task_probs_raw.squeeze(0) # (3,)
+    fusion_vec  = fusion_vec.squeeze(0)   # (512,)
+    task_logits = task_logits.squeeze(0)  # (3,)  raw pre-sigmoid logits
 
-    # Apply softmax so probabilities sum to 1 for display
-    task_probs = F.softmax(task_probs_raw, dim=0)  # (3,)
+    # Apply softmax to RAW logits (not sigmoid outputs) so probabilities
+    # are meaningfully spread out instead of always ~33% each.
+    task_probs = F.softmax(task_logits, dim=0)  # (3,)
 
     logger.debug(
-        "VQAGuider output | fusion: %s | task_probs (softmax): action=%.3f "
-        "tracking=%.3f scene=%.3f",
+        "VQAGuider | fusion: %s | logits=[%.3f,%.3f,%.3f] | "
+        "task_probs: action=%.3f tracking=%.3f scene=%.3f",
         fusion_vec.shape,
-        task_probs[0].item(),
-        task_probs[1].item(),
-        task_probs[2].item(),
+        task_logits[0].item(), task_logits[1].item(), task_logits[2].item(),
+        task_probs[0].item(), task_probs[1].item(), task_probs[2].item(),
     )
 
     return fusion_vec, task_probs  # both on model.device
@@ -252,17 +251,18 @@ def generate_answer(
 
     device = model.device
 
-    # ── 1. Build prefix tokens from fusion vector ─────────────
-    fv_batch = fusion_vec.unsqueeze(0).to(device)          # (1, 512)
-    prefix = model.projector(fv_batch).to(dtype=torch.float16)  # (1, 10, 2560)
+    # Determine dtype from the loaded Phi-2 weights
+    # (float16 on CUDA, bfloat16 on CPU — must match model_loader)
+    phi2_dtype = next(model.phi2.parameters()).dtype
 
-    # ── 2. Build the text prompt ──────────────────────────────
-    prompt = (
-        "You are a video understanding AI. "
-        "Watch the video carefully and answer the question.\n"
-        f"Question: {question}\n"
-        "Detailed Answer:"
-    )
+    # ── 1. Build prefix tokens from fusion vector ─────────────
+    fv_batch = fusion_vec.unsqueeze(0).float().to(device)      # (1, 512) always fp32 for projector
+    prefix = model.projector(fv_batch).to(dtype=phi2_dtype)    # (1, num_tokens, 2560)
+
+    # ── 2. Build the text prompt — MUST MATCH Colab Phase 2 training ──
+    # Colab Phase 2 used: "Question: {question}\nAnswer: {answer_text}"
+    # Using the SAME format ensures Phi-2 continues the pattern correctly.
+    prompt = f"Question: {question}\nAnswer:"
 
     enc = model.phi2_tokenizer(
         prompt,
@@ -272,8 +272,9 @@ def generate_answer(
     ).to(device)
 
     # ── 3. Get Phi-2 token embeddings for the prompt ──────────
-    token_embeds = model.phi2.get_input_embeddings()(enc.input_ids)
-    token_embeds = token_embeds.to(dtype=torch.float16)    # (1, T, 2560)
+    with torch.no_grad():
+        token_embeds = model.phi2.get_input_embeddings()(enc.input_ids)
+    token_embeds = token_embeds.to(dtype=phi2_dtype)            # (1, T, 2560)
 
     # ── 4. Concatenate: [visual prefix | text tokens] ─────────
     inputs_embeds = torch.cat([prefix, token_embeds], dim=1)  # (1, 10+T, 2560)
@@ -309,12 +310,13 @@ def _clean_generated_answer(raw_text: str) -> str:
     """
     Extract the answer portion from Phi-2's full decoded output.
 
-    Phi-2 echoes the prompt, so we split on the sentinel and take
-    only what follows. Multiple cleanup passes handle edge cases.
+    Phi-2 echoes the prompt, so we split on the "Answer:" sentinel and take
+    only what follows. This matches the Colab Phase 2 training prompt format:
+        "Question: {question}\nAnswer: {answer_text}"
     """
-    # Split on our prompt sentinel
-    if "Detailed Answer:" in raw_text:
-        answer = raw_text.split("Detailed Answer:")[-1].strip()
+    # Split on the answer sentinel — same as Colab Cell C
+    if "Answer:" in raw_text:
+        answer = raw_text.split("Answer:")[-1].strip()
     else:
         answer = raw_text.strip()
 

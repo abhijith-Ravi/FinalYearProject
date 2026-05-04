@@ -1,13 +1,32 @@
+# ══════════════════════════════════════════════════════════════
+# VQA Guider — requirements.txt
+# ══════════════════════════════════════════════════════════════
+# Python version: 3.10.x  (3.11 works too; 3.12+ NOT supported
+#                           by transformers==4.37.2)
+#
+# ─── IMPORTANT: PyTorch + CUDA ────────────────────────────────
+# Do NOT install torch from this file if you have a CUDA GPU.
+# Instead run ONE of these first, then run pip install -r requirements.txt:
+#
+#   CUDA 11.8:  pip install torch torchvision --index-url https://download.pytorch.org/whl/cu118
+#   CUDA 12.1:  pip install torch torchvision --index-url https://download.pytorch.org/whl/cu121
+#   CUDA 12.4:  pip install torch torchvision --index-url https://download.pytorch.org/whl/cu124
+#   CPU only:   pip install torch torchvision
+#
+# After that, run:  pip install -r requirements.txt
+# ──────────────────────────────────────────────────────────────
+
 # ── Core Backend ──────────────────────────────────────────────
 fastapi==0.110.0
 uvicorn[standard]==0.29.0
 python-multipart==0.0.9      # for file uploads
 
 # ── ML / Model ────────────────────────────────────────────────
-torch>=2.0.0
-torchvision>=0.15.0
+# torch and torchvision are NOT listed here on purpose — install them
+# separately with the correct CUDA wheel (see note above).
 transformers==4.37.2
 accelerate>=0.27.0
+einops>=0.7.0                # required by some phi-2 versions
 https://github.com/openai/CLIP/archive/main.zip
 
 # ── Video processing ──────────────────────────────────────────
@@ -26,10 +45,11 @@ streamlit>=1.32.0
 requests>=2.31.0
 
 # ── Utilities ─────────────────────────────────────────────────
-numpy>=1.24.0
+numpy>=1.24.0,<2.0.0         # numpy 2.x breaks some torch/cv2 builds
 pandas>=2.0.0
 tqdm>=4.66.0
 python-dotenv>=1.0.0
 
 # ── Firebase (optional logging) ───────────────────────────────
-firebase-admin>=6.4.0
+# Uncomment if FIREBASE_ENABLED = True in config.py
+# firebase-admin>=6.4.0

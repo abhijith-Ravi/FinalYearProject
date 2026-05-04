@@ -174,6 +174,12 @@ def _resolve_device(preferred: str = "auto") -> torch.device:
         device = torch.device(preferred)
 
     logger.info("Using device: %s", device)
+    if device.type == "cuda":
+        logger.info(
+            "GPU: %s | VRAM: %.1f GB",
+            torch.cuda.get_device_name(device),
+            torch.cuda.get_device_properties(device).total_memory / 1e9,
+        )
     return device
 
 
@@ -261,14 +267,23 @@ def load_model_bundle(checkpoint_path: Path, device_preference: str = "auto") ->
 
     # float16 on CPU is emulated and causes massive slowdowns/hangs during shard loading.
     # bfloat16 is natively supported on modern CPUs and avoids the hang.
-    dtype = torch.bfloat16 if device.type == "cpu" else torch.float16
-    
+    # On CUDA, float16 is preferred for speed and VRAM efficiency.
+    if device.type == "cuda":
+        dtype = torch.float16
+        logger.info("Phi-2: loading as float16 on CUDA.")
+    else:
+        dtype = torch.bfloat16
+        logger.info("Phi-2: loading as bfloat16 on CPU (avoids float16 emulation hang).")
+
     phi2 = AutoModelForCausalLM.from_pretrained(
         PHI2_MODEL_NAME,
         torch_dtype=dtype,
         trust_remote_code=True,
         low_cpu_mem_usage=True,
-    ).to(device)
+        device_map="auto" if device.type == "cuda" else None,
+    )
+    if device.type != "cuda":
+        phi2 = phi2.to(device)
     phi2.eval()
 
     for p in phi2.parameters():

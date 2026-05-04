@@ -116,28 +116,31 @@ class VQAGuiderCore(nn.Module):
         self.output_layer = nn.Linear(hidden_dim, 512)
 
     def forward(self, video_feat: torch.Tensor, question_feat: torch.Tensor):
-        task_logits = self.task_planner(question_feat)
-        task_probs = torch.sigmoid(task_logits)
+        task_logits = self.task_planner(question_feat)   # (B, num_tasks) — raw logits
+        task_probs  = torch.sigmoid(task_logits)         # (B, num_tasks) — per-head gate [0,1]
 
         joint = torch.cat([video_feat, question_feat], dim=-1)
 
-        action_out = self.action_head(joint)
+        action_out   = self.action_head(joint)
         tracking_out = self.tracking_head(joint)
-        scene_out = self.scene_head(joint)
+        scene_out    = self.scene_head(joint)
 
         tool_outputs = torch.stack(
             [action_out, tracking_out, scene_out], dim=1
         )  # (B, 3, 256)
 
+        # Internal routing uses sigmoid gates (as trained)
         weighted_tools = tool_outputs * task_probs.unsqueeze(-1)
         weighted_tools = weighted_tools.view(video_feat.size(0), -1)  # (B, 768)
 
         combined = torch.cat([weighted_tools, question_feat], dim=-1)
-        fused = self.pre_fusion(combined)
-        refined = self.planning_refine(fused)
+        fused    = self.pre_fusion(combined)
+        refined  = self.planning_refine(fused)
         fusion_vec = self.output_layer(refined)
 
-        return fusion_vec, task_probs
+        # Return raw logits alongside sigmoid probs so callers can
+        # apply softmax to logits (proper probability simplex for display)
+        return fusion_vec, task_logits, task_probs
 
 
 # ── 3. LLM Projector ──────────────────────────────────────────
